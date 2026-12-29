@@ -1,0 +1,24 @@
+substitutions:
+  device_name: magic-wand-sensor
+  friendly_name: Magic Wand Sensor
+
+  # Hardware Pinout (SparkFun Thing Plus - ESP32-S3)
+  pin_mic_power: GPIO5
+  pin_ir_rx: GPIO6
+  pin_i2c_sda: GPIO8
+  pin_i2c_scl: GPIO9
+  pin_i2s_ws: GPIO10
+  pin_i2s_sck: GPIO11
+  pin_i2s_sd: GPIO12
+
+  # Secret-to-C++ Bridge Substitutions (Configured in secrets.yaml)
+  udp_target_1_ip: !secret udp_target_1_ip
+  udp_target_1_port: !secret udp_target_1_port
+  udp_target_2_ip: !secret udp_target_2_ip
+  udp_target_2_port: !secret udp_target_2_port
+  enable_overnight_sleep: !secret enable_overnight_sleep
+  sleep_start_hour: !secret sleep_start_hour
+  sleep_end_hour: !secret sleep_end_hour
+
+packages:
+  magiquest_core: !include packages/magiquest_wand_core.yaml

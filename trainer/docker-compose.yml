@@ -1,0 +1,13 @@
+services:
+  trainer:
+    build: .
+    volumes:
+      - ./training_data:/workspace/training_data
+      - ../esphome/models:/workspace/output_models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

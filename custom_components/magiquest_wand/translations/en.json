@@ -1,0 +1,32 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up MagiQuest Magic Wand",
+        "description": "Select the lights or switches your wand will control and configure the built-in training audio receiver.",
+        "data": {
+          "entities": "Controlled Lights & Switches",
+          "admin_seconds": "Admin Mode Pulse Duration (Fidelius)",
+          "enable_fizzle": "Flicker & Fizzle on Unregistered Wands",
+          "udp_port": "Training Audio UDP Port"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "MagiQuest Magic Wand is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "MagiQuest Magic Wand Options",
+        "data": {
+          "entities": "Controlled Lights & Switches",
+          "admin_seconds": "Admin Mode Pulse Duration (Fidelius)",
+          "enable_fizzle": "Flicker & Fizzle on Unregistered Wands",
+          "udp_port": "Training Audio UDP Port"
+        }
+      }
+    }
+  }
+}

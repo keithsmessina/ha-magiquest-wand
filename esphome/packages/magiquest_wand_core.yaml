@@ -1,0 +1,613 @@
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  includes:
+    - <sys/socket.h>
+    - <arpa/inet.h>
+  on_boot:
+    priority: 600
+    then:
+      - micro_wake_word.enable_model: addio
+      - micro_wake_word.enable_model: oblivio
+      - micro_wake_word.enable_model: lumos
+      - micro_wake_word.enable_model: nox
+      - switch.turn_on: mic_power
+      - micro_wake_word.stop:
+      - text_sensor.template.publish:
+          id: diag_registered_wands
+          state: !lambda 'return id(registered_wands_str).empty() ? "None" : id(registered_wands_str);'
+
+esp32:
+  board: sparkfun_esp32s3_thing_plus
+  variant: esp32s3
+  framework:
+    type: esp-idf
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: LIGHT
+  manual_ip:
+    static_ip: !secret manual_ip_static_ip
+    gateway: !secret manual_ip_gateway
+    subnet: !secret manual_ip_subnet
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+logger:
+  level: INFO
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: !secret timezone_set
+    on_time_sync:
+      - delay: 15s
+      - if:
+          condition:
+            and:
+              - switch.is_off: stay_awake_ota
+              - switch.is_off: training_mode
+              - switch.is_off: continuous_bg_record
+              - lambda: |-
+                  if (!id(overnight_sleep_enabled)) return false;
+                  auto now = id(sntp_time).now();
+                  if (!now.is_valid()) return false;
+                  int start_h = id(sleep_hour_start);
+                  int end_h = id(sleep_hour_end);
+                  return (start_h > end_h)
+                         ? (now.hour >= start_h || now.hour < end_h)
+                         : (now.hour >= start_h && now.hour < end_h);
+          then:
+            - script.execute: enter_overnight_sleep
+    on_time:
+      - seconds: 0
+        minutes: /5
+        then:
+          - if:
+              condition:
+                and:
+                  - switch.is_off: stay_awake_ota
+                  - switch.is_off: training_mode
+                  - switch.is_off: continuous_bg_record
+                  - lambda: |-
+                      if (!id(overnight_sleep_enabled)) return false;
+                      auto now = id(sntp_time).now();
+                      if (!now.is_valid()) return false;
+                      int start_h = id(sleep_hour_start);
+                      int end_h = id(sleep_hour_end);
+                      return (start_h > end_h)
+                             ? (now.hour >= start_h || now.hour < end_h)
+                             : (now.hour >= start_h && now.hour < end_h);
+              then:
+                - script.execute: enter_overnight_sleep
+
+i2c:
+  sda: ${pin_i2c_sda}
+  scl: ${pin_i2c_scl}
+  scan: false
+  id: bus_a
+
+i2c_device:
+  - id: max17048_dev
+    i2c_id: bus_a
+    address: 0x36
+
+globals:
+  - id: mic_rms_level
+    type: float
+    restore_value: no
+    initial_value: '0.0'
+  - id: is_recording
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: registered_wands_str
+    type: std::string
+    restore_value: yes
+    initial_value: '""'
+  - id: last_wand_id
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: last_wand_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: admin_mode_active
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: cand_action
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+  - id: udp_ip_1
+    type: std::string
+    restore_value: no
+    initial_value: '"${udp_target_1_ip}"'
+  - id: udp_port_1
+    type: int
+    restore_value: no
+    initial_value: '${udp_target_1_port}'
+  - id: udp_ip_2
+    type: std::string
+    restore_value: no
+    initial_value: '"${udp_target_2_ip}"'
+  - id: udp_port_2
+    type: int
+    restore_value: no
+    initial_value: '${udp_target_2_port}'
+  - id: overnight_sleep_enabled
+    type: bool
+    restore_value: no
+    initial_value: '${enable_overnight_sleep}'
+  - id: sleep_hour_start
+    type: int
+    restore_value: no
+    initial_value: '${sleep_start_hour}'
+  - id: sleep_hour_end
+    type: int
+    restore_value: no
+    initial_value: '${sleep_end_hour}'
+
+sensor:
+  - platform: template
+    name: "Wand Sensor Battery Voltage"
+    id: batt_volt
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: 60s
+    lambda: |-
+      uint8_t data[2];
+      if (!id(max17048_dev).read_bytes(0x02, data, 2)) return {};
+      uint16_t raw = (uint16_t(data[0]) << 8) | data[1];
+      return raw * 0.000078125f;
+
+  - platform: template
+    name: "Wand Sensor Battery"
+    id: batt_pct
+    unit_of_measurement: "%"
+    device_class: battery
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: 60s
+    lambda: |-
+      uint8_t data[2];
+      if (!id(max17048_dev).read_bytes(0x04, data, 2)) return {};
+      float soc = data[0] + (data[1] / 256.0f);
+      return std::min(100.0f, std::max(0.0f, soc));
+
+  - platform: template
+    name: "Mic Audio Level (RMS)"
+    id: mic_audio_sensor
+    unit_of_measurement: "RMS"
+    accuracy_decimals: 1
+    update_interval: 5s
+    lambda: |-
+      if (!id(mic_power).state) return 0.0f;
+      return id(mic_rms_level);
+
+text_sensor:
+  - platform: template
+    name: "Last Detected Wand ID"
+    id: diag_wand_id
+    icon: "mdi:magic-staff"
+
+  - platform: template
+    name: "Last Cast Spell"
+    id: diag_last_spell
+    icon: "mdi:auto-fix"
+
+  - platform: template
+    name: "Registered Wands"
+    id: diag_registered_wands
+    icon: "mdi:format-list-bulleted"
+
+  - platform: template
+    name: "Hardware Self-Test Status"
+    id: diag_status
+    icon: "mdi:clipboard-check-outline"
+
+select:
+  - platform: template
+    id: training_word
+    name: "Training Target Word"
+    icon: "mdi:playlist-edit"
+    optimistic: true
+    options:
+      - "fidelius"
+      - "addio"
+      - "oblivio"
+      - "lumos"
+      - "nox"
+      - "noise_negatives"
+    initial_option: "fidelius"
+    restore_value: yes
+
+button:
+  - platform: template
+    name: "Test All Hardware"
+    icon: "mdi:wrench-check"
+    on_press:
+      - text_sensor.template.publish:
+          id: diag_status
+          state: "Running self-test..."
+      - component.update: batt_volt
+      - component.update: batt_pct
+      - switch.turn_on: mic_power
+      - micro_wake_word.start:
+      - delay: 2s
+      - lambda: |-
+          float rms = id(mic_rms_level);
+          float v = id(batt_volt).state;
+          bool i2c_ok = !std::isnan(v) && v > 2.5f;
+          bool mic_ok = rms > 2.0f;
+          char buf[96];
+          snprintf(buf, sizeof(buf), "I2C:%s (%.2fV) | Mic:%s (RMS %.0f)", i2c_ok ? "OK" : "ERR", v, mic_ok ? "OK" : "ERR", rms);
+          id(diag_status).publish_state(buf);
+      - if:
+          condition:
+            switch.is_off: stay_awake_ota
+          then:
+            - micro_wake_word.stop:
+
+  - platform: template
+    name: "Clear All Registered Wands"
+    icon: "mdi:delete-sweep"
+    on_press:
+      - lambda: |-
+          id(registered_wands_str) = "";
+          id(diag_registered_wands).publish_state("None");
+          ESP_LOGI("WAND", "Cleared all registered wands from NVS flash.");
+
+switch:
+  - platform: gpio
+    pin:
+      number: ${pin_mic_power}
+      inverted: true
+    id: mic_power
+    name: "Microphone Power"
+    restore_mode: ALWAYS_ON
+    on_turn_off:
+      - micro_wake_word.stop:
+      - lambda: 'id(mic_rms_level) = 0.0f;'
+
+  - platform: template
+    id: stay_awake_ota
+    name: "Stay Awake for Updates"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - script.stop: sleep_timer
+      - switch.turn_on: mic_power
+      - micro_wake_word.start:
+      - delay: 15min
+      - switch.turn_off: stay_awake_ota
+    on_turn_off:
+      - script.execute:
+          id: sleep_timer
+          timeout: 6000
+
+  - platform: template
+    id: training_mode
+    name: "Training Mode (2s per Wave)"
+    icon: "mdi:record-rec"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - switch.turn_off: continuous_bg_record
+      - script.stop: sleep_timer
+      - micro_wake_word.stop:
+      - switch.turn_on: mic_power
+    on_turn_off:
+      - lambda: 'id(is_recording) = false;'
+      - script.execute:
+          id: sleep_timer
+          timeout: 6000
+
+  - platform: template
+    id: continuous_bg_record
+    name: "Record Continuous Room Background"
+    icon: "mdi:waveform"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - switch.turn_off: training_mode
+      - script.stop: sleep_timer
+      - micro_wake_word.stop:
+      - switch.turn_on: mic_power
+      - delay: 50ms
+      - lambda: 'id(is_recording) = true;'
+    on_turn_off:
+      - lambda: 'id(is_recording) = false;'
+      - script.execute:
+          id: sleep_timer
+          timeout: 6000
+
+remote_receiver:
+  pin:
+    number: ${pin_ir_rx}
+    inverted: true
+    allow_other_uses: true
+    mode:
+      input: true
+      pullup: true
+  tolerance: 32%
+  filter: 60us
+  idle: 10ms
+  on_magiquest:
+    then:
+      - if:
+          condition:
+            switch.is_on: continuous_bg_record
+          then:
+            - logger.log: "Wand wave captured inside continuous room background stream."
+          else:
+            - if:
+                condition:
+                  switch.is_on: training_mode
+                then:
+                  - if:
+                      condition:
+                        lambda: 'return !id(is_recording);'
+                      then:
+                        - lambda: 'id(is_recording) = true;'
+                        - delay: 2000ms
+                        - lambda: 'id(is_recording) = false;'
+                else:
+                  - lambda: |-
+                      uint32_t now = millis();
+                      bool new_wave = (x.wand_id != id(last_wand_id)) || ((now - id(last_wand_ms)) > 1500);
+                      id(last_wand_id) = x.wand_id;
+                      id(last_wand_ms) = now;
+                      if (!id(wand_wake_word).is_running()) {
+                        id(wand_wake_word).start();
+                      }
+                      if (new_wave) {
+                        id(diag_wand_id).publish_state(to_string(x.wand_id));
+                      }
+                  - script.execute:
+                      id: sleep_timer
+                      timeout: 6000
+
+i2s_audio:
+  i2s_lrclk_pin: ${pin_i2s_ws}
+  i2s_bclk_pin: ${pin_i2s_sck}
+
+microphone:
+  - platform: i2s_audio
+    id: wand_mic
+    adc_type: external
+    i2s_din_pin: ${pin_i2s_sd}
+    channel: left
+    pdm: false
+    on_data:
+      - lambda: |-
+          if (x.empty()) return;
+          if (id(is_recording)) {
+            static int sock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+
+            std::string tag = id(continuous_bg_record).state
+                              ? "room_background|"
+                              : (id(training_word).current_option() + "|");
+            std::vector<uint8_t> pkt;
+            pkt.reserve(tag.size() + x.size());
+            pkt.insert(pkt.end(), tag.begin(), tag.end());
+            pkt.insert(pkt.end(), x.begin(), x.end());
+
+            // 1. Primary UDP Recording Target (from secrets.yaml)
+            if (!id(udp_ip_1).empty()) {
+              sockaddr_in dest1{};
+              dest1.sin_family = AF_INET;
+              dest1.sin_port = htons(id(udp_port_1));
+              inet_aton(id(udp_ip_1).c_str(), &dest1.sin_addr);
+              sendto(sock, pkt.data(), pkt.size(), 0, (struct sockaddr*)&dest1, sizeof(dest1));
+            }
+
+            // 2. Optional Backup UDP Recording Target (from secrets.yaml)
+            if (!id(udp_ip_2).empty()) {
+              sockaddr_in dest2{};
+              dest2.sin_family = AF_INET;
+              dest2.sin_port = htons(id(udp_port_2));
+              inet_aton(id(udp_ip_2).c_str(), &dest2.sin_addr);
+              sendto(sock, pkt.data(), pkt.size(), 0, (struct sockaddr*)&dest2, sizeof(dest2));
+            }
+          }
+          const int16_t *samples = reinterpret_cast<const int16_t *>(x.data());
+          size_t count = x.size() / sizeof(int16_t);
+          double sum_sq = 0.0;
+          for (size_t i = 0; i < count; i++) {
+            double s = static_cast<double>(samples[i]);
+            sum_sq += s * s;
+          }
+          float rms = static_cast<float>(std::sqrt(sum_sq / std::max<size_t>(1, count)));
+          id(mic_rms_level) = (id(mic_rms_level) * 0.7f) + (rms * 0.3f);
+
+micro_wake_word:
+  id: wand_wake_word
+  microphone: wand_mic
+  models:
+    - model:
+        type: local
+        path: ../models/fidelius.json
+      id: fidelius
+      probability_cutoff: 0.78
+    - model:
+        type: local
+        path: ../models/addio.json
+      id: addio
+      probability_cutoff: 0.70
+    - model:
+        type: local
+        path: ../models/oblivio.json
+      id: oblivio
+      probability_cutoff: 0.82
+    - model:
+        type: local
+        path: ../models/lumos.json
+      id: lumos
+      probability_cutoff: 0.70
+    - model:
+        type: local
+        path: ../models/nox.json
+      id: nox
+      probability_cutoff: 0.55
+  on_wake_word_detected:
+    - text_sensor.template.publish:
+        id: diag_last_spell
+        state: !lambda 'return wake_word;'
+    - globals.set:
+        id: cand_action
+        value: !lambda |-
+          uint32_t now = millis();
+          uint32_t elapsed = now - id(last_wand_ms);
+          bool fresh_wave = (id(last_wand_id) != 0) && (elapsed < 8000);
+          ESP_LOGI("WAND", "Wake word '%s' | wand=%u | elapsed=%ums | fresh=%d | admin=%d",
+                   wake_word.c_str(), id(last_wand_id), elapsed, fresh_wave, id(admin_mode_active));
+          if (!fresh_wave) return std::string("none");
+
+          std::string w = to_string(id(last_wand_id));
+          std::string reg = id(registered_wands_str);
+          std::string padded = "," + reg + ",";
+          bool auth = (padded.find("," + w + ",") != std::string::npos);
+
+          if (wake_word == "fidelius") {
+            id(admin_mode_active) = true;
+            id(admin_timer).execute();
+            return std::string("admin_start");
+          }
+          if (wake_word == "addio" && id(admin_mode_active)) {
+            id(admin_mode_active) = false;
+            id(admin_timer).stop();
+            if (!auth) {
+              reg = reg.empty() ? w : (reg + "," + w);
+              id(registered_wands_str) = reg;
+              id(diag_registered_wands).publish_state(reg);
+              return std::string("wand_added");
+            }
+            return std::string("admin_end");
+          }
+          if (wake_word == "oblivio" && id(admin_mode_active)) {
+            id(admin_mode_active) = false;
+            id(admin_timer).stop();
+            std::string target = "," + w + ",";
+            size_t pos = padded.find(target);
+            if (pos != std::string::npos) padded.erase(pos, target.length() - 1);
+            while (!padded.empty() && padded.front() == ',') padded.erase(0, 1);
+            while (!padded.empty() && padded.back() == ',') padded.pop_back();
+            id(registered_wands_str) = padded;
+            id(diag_registered_wands).publish_state(padded.empty() ? "None" : padded);
+            return std::string("wand_removed");
+          }
+          if (wake_word == "lumos") return auth ? std::string("lumos") : std::string("fizzle");
+          if (wake_word == "nox") return auth ? std::string("nox") : std::string("fizzle");
+          return std::string("none");
+    - if:
+        condition:
+          and:
+            - switch.is_off: stay_awake_ota
+            - lambda: 'return wake_word != "fidelius";'
+        then:
+          - script.stop: sleep_timer
+          - micro_wake_word.stop:
+    - if:
+        condition:
+          lambda: 'return id(cand_action) != "none";'
+        then:
+          - homeassistant.event:
+              event: esphome.wand_action
+              data:
+                action: !lambda 'return id(cand_action);'
+                wand_id: !lambda 'return to_string(id(last_wand_id));'
+                registered: !lambda 'return id(registered_wands_str);'
+
+script:
+  - id: sleep_timer
+    mode: restart
+    parameters:
+      timeout: int
+    then:
+      - delay: !lambda 'return timeout;'
+      - if:
+          condition:
+            and:
+              - switch.is_off: stay_awake_ota
+              - switch.is_off: training_mode
+              - switch.is_off: continuous_bg_record
+              - lambda: 'return !id(admin_mode_active);'
+          then:
+            - micro_wake_word.stop:
+            - if:
+                condition:
+                  lambda: |-
+                    if (!id(overnight_sleep_enabled)) return false;
+                    auto now = id(sntp_time).now();
+                    if (!now.is_valid()) return false;
+                    int start_h = id(sleep_hour_start);
+                    int end_h = id(sleep_hour_end);
+                    return (start_h > end_h)
+                           ? (now.hour >= start_h || now.hour < end_h)
+                           : (now.hour >= start_h && now.hour < end_h);
+                then:
+                  - delay: 1s
+                  - script.execute: enter_overnight_sleep
+
+  - id: admin_timer
+    mode: restart
+    then:
+      - delay: 10s
+      - if:
+          condition:
+            lambda: 'return id(admin_mode_active);'
+          then:
+            - lambda: 'id(admin_mode_active) = false;'
+            - if:
+                condition:
+                  switch.is_off: stay_awake_ota
+                then:
+                  - micro_wake_word.stop:
+            - homeassistant.event:
+                event: esphome.wand_action
+                data:
+                  action: "admin_end"
+                  wand_id: !lambda 'return to_string(id(last_wand_id));'
+                  registered: !lambda 'return id(registered_wands_str);'
+
+  - id: enter_overnight_sleep
+    mode: single
+    then:
+      - micro_wake_word.stop:
+      - switch.turn_off: mic_power
+      - lambda: |-
+          auto now = id(sntp_time).now();
+          int end_h = id(sleep_hour_end);
+          uint32_t sleep_sec = 25200;
+          if (now.is_valid()) {
+            int secs_today = (now.hour * 3600) + (now.minute * 60) + now.second;
+            int target_secs = end_h * 3600;
+            sleep_sec = (secs_today >= target_secs)
+                        ? ((24 * 3600 - secs_today) + target_secs)
+                        : (target_secs - secs_today);
+          }
+          id(wand_deep_sleep).set_sleep_duration(sleep_sec * 1000ULL);
+      - deep_sleep.enter: wand_deep_sleep
+
+deep_sleep:
+  id: wand_deep_sleep
+  wakeup_pin:
+    number: ${pin_ir_rx}
+    inverted: true
+    allow_other_uses: true
+    mode:
+      input: true
+      pullup: true
+  wakeup_pin_mode: KEEP_AWAKE

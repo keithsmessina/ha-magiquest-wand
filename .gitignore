@@ -1,0 +1,9 @@
+esphome/secrets.yaml
+esphome/.esphome/
+trainer/training_data/*
+!trainer/training_data/.gitkeep
+trainer/work/
+trainer/voices/
+__pycache__/
+*.pyc
+.DS_Store

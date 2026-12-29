@@ -1,0 +1,10 @@
+DOMAIN = "magiquest_wand"
+
+CONF_ENTITIES = "entities"
+CONF_UDP_PORT = "udp_port"
+CONF_ADMIN_SECONDS = "admin_seconds"
+CONF_ENABLE_FIZZLE = "enable_fizzle"
+
+DEFAULT_UDP_PORT = 12346
+DEFAULT_ADMIN_SECONDS = 10
+DEFAULT_ENABLE_FIZZLE = True
