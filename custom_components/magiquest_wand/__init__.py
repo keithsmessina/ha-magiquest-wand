@@ -74,13 +74,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     state_tracker = {"was_on": False, "active_task": None}
 
-    media_dir = hass.config.path("media", "magiquest_training")
+    media_dir = "/media/magiquest_training" if os.path.isdir("/media") else hass.config.path("media", "magiquest_training")
     transport = None
     try:
         transport, _ = await hass.loop.create_datagram_endpoint(
             lambda: WandAudioUDPProtocol(hass, media_dir),
             local_addr=("0.0.0.0", udp_port),
-            reuse_port=True,
+            allow_broadcast=True,
         )
     except OSError as err:
         _LOGGER.warning(
