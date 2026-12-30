@@ -159,42 +159,20 @@ globals:
 
 sensor:
   - platform: template
-    name: "Wand Sensor Battery Voltage"
-    id: batt_volt
-    unit_of_measurement: "V"
-    device_class: voltage
-    state_class: measurement
-    accuracy_decimals: 2
-    update_interval: 60s
-    lambda: |-
-      uint8_t data[2];
-      if (!id(max17048_dev).read_bytes(0x02, data, 2)) return {};
-      uint16_t raw = (uint16_t(data[0]) << 8) | data[1];
-      return raw * 0.000078125f;
-
-  - platform: template
     name: "Wand Sensor Battery"
     id: batt_pct
     unit_of_measurement: "%"
     device_class: battery
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: 60s
+    update_interval: 5min
+    filters:
+      - delta: 2.0
     lambda: |-
       uint8_t data[2];
       if (!id(max17048_dev).read_bytes(0x04, data, 2)) return {};
       float soc = data[0] + (data[1] / 256.0f);
       return std::min(100.0f, std::max(0.0f, soc));
-
-  - platform: template
-    name: "Mic Audio Level (RMS)"
-    id: mic_audio_sensor
-    unit_of_measurement: "RMS"
-    accuracy_decimals: 1
-    update_interval: 5s
-    lambda: |-
-      if (!id(mic_power).state) return 0.0f;
-      return id(mic_rms_level);
 
 text_sensor:
   - platform: template
@@ -241,18 +219,17 @@ button:
       - text_sensor.template.publish:
           id: diag_status
           state: "Running self-test..."
-      - component.update: batt_volt
       - component.update: batt_pct
       - switch.turn_on: mic_power
       - micro_wake_word.start:
       - delay: 2s
       - lambda: |-
           float rms = id(mic_rms_level);
-          float v = id(batt_volt).state;
-          bool i2c_ok = !std::isnan(v) && v > 2.5f;
+          float pct = id(batt_pct).state;
+          bool i2c_ok = !std::isnan(pct);
           bool mic_ok = rms > 2.0f;
           char buf[96];
-          snprintf(buf, sizeof(buf), "I2C:%s (%.2fV) | Mic:%s (RMS %.0f)", i2c_ok ? "OK" : "ERR", v, mic_ok ? "OK" : "ERR", rms);
+          snprintf(buf, sizeof(buf), "I2C:%s (%.0f%%) | Mic:%s (RMS %.0f)", i2c_ok ? "OK" : "ERR", pct, mic_ok ? "OK" : "ERR", rms);
           id(diag_status).publish_state(buf);
       - if:
           condition:
@@ -308,8 +285,11 @@ switch:
       - script.stop: sleep_timer
       - micro_wake_word.stop:
       - switch.turn_on: mic_power
+      - delay: 50ms
+      - microphone.capture:
     on_turn_off:
       - lambda: 'id(is_recording) = false;'
+      - microphone.stop_capture:
       - script.execute:
           id: sleep_timer
           timeout: 6000
@@ -329,6 +309,7 @@ switch:
       - lambda: 'id(is_recording) = true;'
     on_turn_off:
       - lambda: 'id(is_recording) = false;'
+      - microphone.stop_capture:
       - script.execute:
           id: sleep_timer
           timeout: 6000
@@ -422,15 +403,17 @@ microphone:
               sendto(sock, pkt.data(), pkt.size(), 0, (struct sockaddr*)&dest2, sizeof(dest2));
             }
           }
-          const int16_t *samples = reinterpret_cast<const int16_t *>(x.data());
-          size_t count = x.size() / sizeof(int16_t);
-          double sum_sq = 0.0;
-          for (size_t i = 0; i < count; i++) {
-            double s = static_cast<double>(samples[i]);
-            sum_sq += s * s;
+          if (id(is_recording) || id(stay_awake_ota).state || id(diag_status).state == "Running self-test...") {
+            const int16_t *samples = reinterpret_cast<const int16_t *>(x.data());
+            size_t count = x.size() / sizeof(int16_t);
+            double sum_sq = 0.0;
+            for (size_t i = 0; i < count; i++) {
+              double s = static_cast<double>(samples[i]);
+              sum_sq += s * s;
+            }
+            float rms = static_cast<float>(std::sqrt(sum_sq / std::max<size_t>(1, count)));
+            id(mic_rms_level) = (id(mic_rms_level) * 0.7f) + (rms * 0.3f);
           }
-          float rms = static_cast<float>(std::sqrt(sum_sq / std::max<size_t>(1, count)));
-          id(mic_rms_level) = (id(mic_rms_level) * 0.7f) + (rms * 0.3f);
 
 micro_wake_word:
   id: wand_wake_word
